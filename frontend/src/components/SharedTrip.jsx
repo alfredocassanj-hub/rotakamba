@@ -1,151 +1,161 @@
-﻿import { useState } from 'react'
-import {
-  MapContainer,
-  TileLayer,
-  Marker,
-  Popup,
-  useMapEvents
-} from 'react-leaflet'
-import L from 'leaflet'
+import { useEffect, useRef, useState } from 'react'
+import { MapContainer, TileLayer, CircleMarker, Popup, useMap, useMapEvents } from 'react-leaflet'
+import PlaceInput from './PlaceInput'
+import { api, configured, meters } from '../trip'
 
-function DestinationSelector({ position, onSelect }) {
-  useMapEvents({
-    click(event) {
-      onSelect([
-        event.latlng.lat,
-        event.latlng.lng
-      ])
-    }
-  })
-
-  return position ? (
-    <Marker position={position}>
-      <Popup>Destino seleccionado</Popup>
-    </Marker>
-  ) : null
+function MapControl({ center, onSelect }) {
+  const map = useMap()
+  useEffect(() => { if (center) map.setView(center, 16) }, [map, center?.[0], center?.[1]])
+  useMapEvents({ click: (e) => onSelect?.([e.latlng.lat, e.latlng.lng]) })
+  return null
 }
 
 export default function SharedTrip({ onBack }) {
-  const [placeName, setPlaceName] = useState('')
+  const linkId = new URLSearchParams(location.search).get('viagem')
+  const [id, setId] = useState(linkId || localStorage.getItem('rotakamba-trip'))
+  const guest = Boolean(linkId)
+  const [name, setName] = useState('')
   const [reference, setReference] = useState('')
-  const [position, setPosition] = useState(null)
+  const [dest, setDest] = useState(null)
+  const [focus, setFocus] = useState(null)
+  const [trip, setTrip] = useState(null)
+  const [going, setGoing] = useState(false)
+  const [message, setMessage] = useState('')
+  const audio = useRef(null)
+  const alerted = useRef(false)
 
-  function continueTrip() {
-    if (!placeName.trim()) {
-      alert('Indica o nome do destino.')
-      return
-    }
-
-    if (!position) {
-      alert('Selecciona o destino no mapa.')
-      return
-    }
-
-    alert(
-      `Destino: ${placeName}\n` +
-      `Referência: ${reference}\n` +
-      `Latitude: ${position[0]}\n` +
-      `Longitude: ${position[1]}`
-    )
+  // o som só funciona se for activado num clique
+  function enableSound() {
+    audio.current ||= new (window.AudioContext || window.webkitAudioContext)()
+    audio.current.resume()
   }
+
+  function arrived() {
+    if (alerted.current) return
+    alerted.current = true
+    navigator.vibrate?.([500, 200, 500, 200, 800])
+    const ctx = audio.current
+    if (ctx) {
+      const osc = ctx.createOscillator()
+      osc.frequency.value = 880
+      osc.connect(ctx.destination)
+      osc.start()
+      osc.stop(ctx.currentTime + 1.5)
+    }
+    setMessage('Chegada ao destino!')
+  }
+
+  // ler a viagem de 5 em 5 segundos
+  useEffect(() => {
+    if (!id || !configured) return
+    const load = () => api(id).then((data) => {
+      setTrip(data)
+      if (!data) setMessage('Esta partilha terminou ou não existe.')
+      else if (data.arrived) arrived()
+    }).catch(() => setMessage('Sem ligação. A tentar de novo...'))
+    load()
+    const timer = setInterval(load, 5000)
+    return () => clearInterval(timer)
+  }, [id])
+
+  // convidado: enviar a posição enquanto viaja
+  useEffect(() => {
+    if (!going || !trip?.dest) return
+    let last = 0
+    let lock
+    navigator.wakeLock?.request('screen').then((l) => { lock = l }).catch(() => {})
+    const watch = navigator.geolocation.watchPosition(({ coords }) => {
+      const pos = [coords.latitude, coords.longitude]
+      const done = coords.accuracy < 150 && meters(pos, trip.dest) < 100
+      if (!done && Date.now() - last < 5000) return
+      last = Date.now()
+      api(id, 'PATCH', { pos, arrived: done, at: last }).catch(() => {})
+      setFocus(pos)
+      if (done) { arrived(); setGoing(false) }
+    }, () => { setMessage('Activa a localização no telemóvel.'); setGoing(false) }, { enableHighAccuracy: true })
+    return () => { navigator.geolocation.clearWatch(watch); lock?.release() }
+  }, [going, trip?.dest?.[0], trip?.dest?.[1]])
+
+  async function create() {
+    if (!name.trim() || !dest) return setMessage('Escreve o destino e marca o ponto no mapa.')
+    if (!configured) return setMessage('O acompanhamento ainda não está configurado (falta VITE_FIREBASE_URL).')
+    enableSound()
+    const newId = crypto.randomUUID()
+    try {
+      await api(newId, 'PUT', { name, reference, dest })
+      localStorage.setItem('rotakamba-trip', newId)
+      setId(newId)
+      setMessage('Link criado. Envia-o a quem vai viajar.')
+    } catch { setMessage('Não foi possível criar o link.') }
+  }
+
+  async function share() {
+    const url = `${location.origin}/?viagem=${id}`
+    const text = `Segue para ${trip?.name}${trip?.reference ? ' (' + trip.reference + ')' : ''}. Abre no RotaKamba:`
+    try {
+      if (navigator.share) await navigator.share({ text, url })
+      else { await navigator.clipboard.writeText(`${text} ${url}`); setMessage('Link copiado.') }
+    } catch { /* cancelado */ }
+  }
+
+  function end() {
+    setGoing(false)
+    if (id) api(id, 'DELETE').catch(() => {})
+    localStorage.removeItem('rotakamba-trip')
+    setId(null); setTrip(null); setDest(null); setMessage('Partilha terminada.')
+    alerted.current = false
+    if (guest) { history.replaceState(null, '', '/'); onBack() }
+  }
+
+  const target = trip?.dest || dest
+  const person = trip?.pos
+  const button = (text, onClick) => <button type="button" className="shared-trip-continue" onClick={onClick}>{text}</button>
 
   return (
     <main className="shared-trip-page">
       <header className="shared-trip-header">
-        <button
-          className="shared-trip-back"
-          onClick={onBack}
-        >
-          ← Voltar
-        </button>
-
-        <div>
-          <span className="eyebrow">ROTAKAMBA</span>
-          <h1>Partilhar viagem</h1>
-          <p>
-            Ajuda alguém a encontrar o caminho até ao teu destino.
-          </p>
-        </div>
+        <button type="button" className="shared-trip-back" onClick={() => { if (guest) history.replaceState(null, '', '/'); onBack() }}>Voltar</button>
+        <div><h1>{guest ? 'Viagem partilhada' : 'Partilhar viagem'}</h1></div>
       </header>
 
       <section className="shared-trip-content">
         <div className="shared-trip-form">
-          <div className="shared-trip-step">
-            <span>1</span>
-            <div>
-              <h2>Onde fica o destino?</h2>
-              <p>
-                Identifica o local que pretendes partilhar.
-              </p>
-            </div>
-          </div>
-
-          <label>
-            Nome do destino
-            <input
-              type="text"
-              value={placeName}
-              onChange={(event) => setPlaceName(event.target.value)}
-              placeholder="Ex.: Minha casa, Igreja, Escritório..."
-            />
-          </label>
-
-          <label>
-            Referência do local
-            <textarea
-              value={reference}
-              onChange={(event) => setReference(event.target.value)}
-              placeholder="Ex.: Golf 2, perto dos Bombeiros..."
-              rows={3}
-            />
-          </label>
-
-          <div className="destination-coordinate">
-            <span>📍</span>
-            <div>
-              <strong>Localização no mapa</strong>
-              <small>
-                {position
-                  ? `${position[0].toFixed(5)}, ${position[1].toFixed(5)}`
-                  : 'Clica no mapa para marcar o destino.'}
-              </small>
-            </div>
-          </div>
-
-          <button
-            className="shared-trip-continue"
-            onClick={continueTrip}
-          >
-            Continuar para o convite →
-          </button>
+          {!id && (
+            <>
+              <PlaceInput label="Destino" value={name} onChange={setName} placeholder="Começa a escrever..."
+                onPick={(p) => { setName(p.name); setDest(p.position); setFocus(p.position) }} />
+              <PlaceInput label="Não aparece? Indica um ponto de referência" value={reference} onChange={setReference}
+                placeholder="Ex.: perto do Kero do Golf 2"
+                onPick={(p) => { setReference('Perto de ' + p.name); setDest(p.position); setFocus(p.position) }} />
+              <p>Toca no mapa para marcar o ponto exacto.</p>
+              {button('Criar link', create)}
+            </>
+          )}
+          {trip && (
+            <>
+              <h2>{trip.name}</h2>
+              <p>{trip.reference}</p>
+              <p>{person ? `Faltam cerca de ${Math.round(meters(person, trip.dest))} m` : 'A viagem ainda não começou.'}</p>
+              {person && <p>Última posição: {new Date(trip.at).toLocaleTimeString('pt-PT')}</p>}
+              {guest ? (
+                <>
+                  <p>Ao começar, quem te enviou o link vê a tua localização. Mantém a app aberta.</p>
+                  {!going && !trip.arrived && button('Começar viagem e partilhar', () => { enableSound(); setGoing(true) })}
+                </>
+              ) : button('Enviar link', share)}
+              {button(guest ? 'Parar de partilhar' : 'Terminar partilha', end)}
+            </>
+          )}
+          <p role="alert"><strong>{message}</strong></p>
         </div>
 
         <div className="shared-trip-map">
-          <div className="shared-trip-map-heading">
-            <strong>Selecciona o destino</strong>
-            <span>Luanda, Angola</span>
-          </div>
-
-          <MapContainer
-            center={[-8.839, 13.289]}
-            zoom={12}
-            scrollWheelZoom={true}
-            className="shared-trip-leaflet"
-          >
-            <TileLayer
-              attribution='&copy; OpenStreetMap'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            />
-
-            <DestinationSelector
-              position={position}
-              onSelect={setPosition}
-            />
+          <MapContainer center={[-8.839, 13.289]} zoom={12} className="shared-trip-leaflet">
+            <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <MapControl center={person || focus || trip?.dest} onSelect={id ? undefined : setDest} />
+            {target && <CircleMarker center={target} radius={11} pathOptions={{ color: '#d62828' }}><Popup>Destino</Popup></CircleMarker>}
+            {person && <CircleMarker center={person} radius={9} pathOptions={{ color: '#1565c0', fillOpacity: 0.8 }}><Popup>Posição actual</Popup></CircleMarker>}
           </MapContainer>
-
-          <div className="shared-trip-map-hint">
-            Toca no mapa para escolher o ponto exacto.
-          </div>
         </div>
       </section>
     </main>

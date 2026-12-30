@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
 import translations from './i18n/translations'
 import SharedTrip from './components/SharedTrip'
@@ -22,7 +22,7 @@ export default function App() {
   const [destination, setDestination] = useState('')
   const [foundRoutes, setFoundRoutes] = useState([])
   const [activeTab, setActiveTab] = useState('inicio')
-  const [showSharedTrip, setShowSharedTrip] = useState(false)
+  const [showSharedTrip, setShowSharedTrip] = useState(() => new URLSearchParams(location.search).has('viagem'))
   const [userPosition, setUserPosition] = useState(null)
   const [communityScreen, setCommunityScreen] = useState(null)
 
@@ -58,18 +58,25 @@ export default function App() {
     )
   }
 
+  function showAllRoutes() {
+    setFoundRoutes([...routes])
+  }
+
   function searchRoute() {
-    if (!origin.trim() || !destination.trim()) {
-      alert(t.missingPlaces)
+    if (!origin.trim() && !destination.trim()) {
+      showAllRoutes()
       return
     }
 
-    const normalize = (value) => value.trim().toLocaleLowerCase('pt-PT')
+    const normalize = (value) =>
+      value.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-    const results = routes.filter((route) =>
-      normalize(route.from).includes(normalize(origin)) &&
-      normalize(route.to).includes(normalize(destination))
-    )
+    // aceita qualquer paragem, pela ordem do percurso
+    const results = routes.filter((route) => {
+      const stops = route.stops.map(normalize)
+      const start = origin.trim() ? stops.findIndex((x) => x.includes(normalize(origin))) : 0
+      return start >= 0 && stops.some((x, i) => i >= start && x.includes(normalize(destination)))
+    })
 
     setFoundRoutes(results)
 
@@ -109,6 +116,9 @@ export default function App() {
 
   return (
     <main className="app">
+      <datalist id="locais">
+        {[...new Set(routes.flatMap((r) => r.stops))].map((stop) => <option key={stop} value={stop} />)}
+      </datalist>
       <Header language={language} setLanguage={setLanguage} t={t} onLocate={locateMe} />
 
       <section className="hero" id="explorar">
@@ -123,15 +133,19 @@ export default function App() {
           <div className="search-panel desktop-search">
             <label>
               <span>{t.origin}</span>
-              <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder={t.originPlaceholder} />
+              <input list="locais" value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder={t.originPlaceholder} />
             </label>
             <div className="search-divider">&#8595;</div>
             <label>
               <span>{t.destination}</span>
-              <input value={destination} onChange={(e) => setDestination(e.target.value)} placeholder={t.destinationPlaceholder} />
+              <input list="locais" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder={t.destinationPlaceholder} />
             </label>
             <button className="search-button" onClick={searchRoute}>
               {t.findRoute} &#8594;
+            </button>
+
+            <button type="button" className="search-button" onClick={showAllRoutes}>
+              <span>Ver todas as rotas</span>
             </button>
           </div>
 
@@ -203,18 +217,22 @@ export default function App() {
             <div className="mobile-search-fields">
               <label className="mobile-input-row">
                 <span className="origin-dot"></span>
-                <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder={t.whereAreYou} aria-label={t.origin} />
+                <input list="locais" value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder={t.whereAreYou} aria-label={t.origin} />
               </label>
               <div className="mobile-input-connector"></div>
               <label className="mobile-input-row">
                 <span className="destination-pin"></span>
-                <input value={destination} onChange={(e) => setDestination(e.target.value)} placeholder={t.whereToGo} aria-label={t.destination} />
+                <input list="locais" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder={t.whereToGo} aria-label={t.destination} />
               </label>
             </div>
 
             <button className="mobile-search-button" onClick={searchRoute}>
               <span>{t.findRoute}</span>
               <span>&#8594;</span>
+            </button>
+
+            <button type="button" className="mobile-search-button" onClick={showAllRoutes}>
+              <span>Ver todas as rotas</span>
             </button>
 
             <div className="mobile-panel-note">
@@ -293,6 +311,7 @@ export default function App() {
             rotas: foundRoutes.length > 0 ? 'resultados' : 'rotas',
             comunidade: 'comunidade'
           }
+          if (tab === 'rotas' && foundRoutes.length === 0) showAllRoutes()
           navigateTo(tab, sections[tab])
         }}
       />
